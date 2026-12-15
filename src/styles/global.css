@@ -345,6 +345,12 @@ button[type='submit']:disabled {
   border-bottom: none;
 }
 
+.suggestion-list-former {
+  display: block;
+  font-size: 0.85rem;
+  color: #888;
+}
+
 .suggestion-list-placeholder {
   padding: 0.7rem;
   background-color: #f0faf7;

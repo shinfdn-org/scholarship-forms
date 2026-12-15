@@ -5,7 +5,7 @@
  * school.json から学校データを読み込み、キーワード検索とフィルタリングによる学校名サジェストを提供
  *
  * 機能:
- * - キーワードによる学校名検索
+ * - キーワードによる学校名検索（校名が変わった学校・統合された学校は、以前の名前でも探せる）
  * - 学校種別（高校 / 中等 / 高専）によるフィルター
  * - 都道府県によるフィルター
  * - 検索結果のクリックで自動入力
@@ -49,6 +49,7 @@ const {
       ※ やまだ進太郎高校の場合、「やまだ」「進太郎」などで検索
       <br />※ 正式名称が漢字の場合は、漢字で入力してください（例：さくら×、桜◯）
       <br />※「◯◯県立」「高校」「高等学校」等を入れずに検索して下さい
+      <br />※ 校名が変わった学校・統合された学校は、以前の名前でも検索できます
     </p>
 
     <div class="form-inline-kensaku">
@@ -125,6 +126,8 @@ const {
   interface School {
     name: string
     code: string
+    /** 校名の変更・統合の前の名前。選ぶと、今の学校名と学校コードが入る */
+    formerNames?: string[]
   }
 
   interface SchoolData {
@@ -136,6 +139,8 @@ const {
   interface SearchResult extends School {
     type: string
     pref: string
+    /** 今の名前ではなく、以前の名前で見つかったときの、その名前 */
+    matchedFormerName?: string
   }
 
   /** 検索結果の最大表示件数 */
@@ -324,11 +329,17 @@ const {
         for (const [prefName, schools] of Object.entries(prefs)) {
           schools.forEach((school) => {
             // いずれかのキーワード（同義語含む）にマッチすればOK
-            if (keywords.some((kw) => school.name.includes(kw))) {
+            const matches = (name: string) =>
+              keywords.some((kw) => name.includes(kw))
+            const matchedFormerName = matches(school.name)
+              ? undefined
+              : school.formerNames?.find(matches)
+            if (matches(school.name) || matchedFormerName) {
               results.push({
                 ...school,
                 type: schoolTypeKey,
                 pref: prefName,
+                matchedFormerName,
               })
             }
           })
@@ -358,6 +369,12 @@ const {
         displayResults.forEach((school) => {
           const li = document.createElement('li')
           li.textContent = school.name
+          if (school.matchedFormerName) {
+            const former = document.createElement('span')
+            former.className = 'suggestion-list-former'
+            former.textContent = `（旧: ${school.matchedFormerName}）`
+            li.appendChild(former)
+          }
           li.addEventListener('click', () => {
             this.codeInput.value = school.code
             this.nameInput.value = school.name
