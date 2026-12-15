@@ -5,7 +5,8 @@
  * school.json から学校データを読み込み、キーワード検索とフィルタリングによる学校名サジェストを提供
  *
  * 機能:
- * - キーワードによる学校名検索（校名が変わった学校・統合された学校は、以前の名前でも探せる）
+ * - キーワードによる学校名検索（校名が変わった学校・統合された学校は、以前の名前でも探せる。
+ *   英字の全角・半角、旧字体などの表記の違いは吸収する。処理は src/data/schoolSearch.ts）
  * - 学校種別（高校 / 中等 / 高専）によるフィルター
  * - 都道府県によるフィルター
  * - 検索結果のクリックで自動入力
@@ -123,50 +124,15 @@ const {
 </div>
 
 <script>
-  interface School {
-    name: string
-    code: string
-    /** 校名の変更・統合の前の名前。選ぶと、今の学校名と学校コードが入る */
-    formerNames?: string[]
-  }
-
-  interface SchoolData {
-    [schoolType: string]: {
-      [prefecture: string]: School[]
-    }
-  }
-
-  interface SearchResult extends School {
-    type: string
-    pref: string
-    /** 今の名前ではなく、以前の名前で見つかったときの、その名前 */
-    matchedFormerName?: string
-  }
+  import {
+    buildSearchIndex,
+    type IndexedSchool,
+    type SchoolData,
+    searchSchools,
+  } from '@data/schoolSearch'
 
   /** 検索結果の最大表示件数 */
   const MAX_RESULTS = 20
-
-  /** 表記揺れの同義語辞書（双方向でマッチ） */
-  const SYNONYMS: [string, string][] = [
-    ['高校', '高等学校'],
-    ['中学', '中学校'],
-    ['高専', '高等専門学校'],
-    ['付属', '附属'],
-  ]
-
-  /** キーワードを同義語に展開する */
-  function expandKeywords(keyword: string): string[] {
-    const keywords = [keyword]
-    for (const [a, b] of SYNONYMS) {
-      if (keyword.includes(a)) {
-        keywords.push(keyword.replace(a, b))
-      }
-      if (keyword.includes(b)) {
-        keywords.push(keyword.replace(b, a))
-      }
-    }
-    return [...new Set(keywords)]
-  }
 
   /** リアルタイム検索のdebounce時間(ms) */
   const DEBOUNCE_MS = 200
@@ -180,7 +146,7 @@ const {
 
   class SchoolSearchComponent {
     private container: HTMLElement
-    private schoolData: SchoolData = {}
+    private searchIndex: IndexedSchool[] = []
     private selectedPrefCode = ''
     private selectedSchoolType = ''
     private lastKeyword = ''
@@ -235,7 +201,8 @@ const {
 
       try {
         const response = await fetch(dataPath)
-        this.schoolData = await response.json()
+        const schoolData: SchoolData = await response.json()
+        this.searchIndex = buildSearchIndex(schoolData)
         this.setupEventListeners()
       } catch (error) {
         console.error('学校データの読み込みに失敗しました:', error)
@@ -322,29 +289,7 @@ const {
     }
 
     private showSuggestions(keyword: string) {
-      const results: SearchResult[] = []
-      const keywords = expandKeywords(keyword)
-
-      for (const [schoolTypeKey, prefs] of Object.entries(this.schoolData)) {
-        for (const [prefName, schools] of Object.entries(prefs)) {
-          schools.forEach((school) => {
-            // いずれかのキーワード（同義語含む）にマッチすればOK
-            const matches = (name: string) =>
-              keywords.some((kw) => name.includes(kw))
-            const matchedFormerName = matches(school.name)
-              ? undefined
-              : school.formerNames?.find(matches)
-            if (matches(school.name) || matchedFormerName) {
-              results.push({
-                ...school,
-                type: schoolTypeKey,
-                pref: prefName,
-                matchedFormerName,
-              })
-            }
-          })
-        }
-      }
+      const results = searchSchools(this.searchIndex, keyword)
 
       const filteredResults = results.filter((school) => {
         const matchesType = this.selectedSchoolType
