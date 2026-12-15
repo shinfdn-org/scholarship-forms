@@ -7,10 +7,11 @@
  * 機能:
  * - キーワードによる学校名検索（校名が変わった学校・統合された学校は、以前の名前でも探せる。
  *   英字の全角・半角、旧字体などの表記の違いは吸収する。空白で区切った語は、都道府県名や校舎名・法人名でも当てる。
+ *   見つからないときは、近い名前の学校や、絞り込みの外の学校を出す。
  *   処理は src/data/schoolSearch.ts）
  * - 学校種別（高校 / 中等 / 高専）によるフィルター
  * - 都道府県によるフィルター
- * - 検索結果のクリックで自動入力
+ * - 検索結果のクリックで自動入力（校舎・男子部・女子部に分かれる学校は、その名前まで入れる）
  */
 
 interface Props {
@@ -127,9 +128,10 @@ const {
 <script>
   import {
     buildSearchIndex,
+    findSchools,
     type IndexedSchool,
     type SchoolData,
-    searchSchools,
+    searchHints,
     suggestionNotes,
   } from '@data/schoolSearch'
 
@@ -270,13 +272,24 @@ const {
     }
 
     private showPlaceholder() {
-      const placeholder =
+      this.showMessage(
         this.suggestionList.dataset.placeholder ||
-        '検索結果がここに表示されます。'
+          '検索結果がここに表示されます。',
+      )
+    }
+
+    private showMessage(message: string) {
       this.suggestionList.innerHTML = ''
       const li = document.createElement('li')
       li.className = 'suggestion-list-placeholder'
-      li.textContent = placeholder
+      li.textContent = message
+      this.suggestionList.appendChild(li)
+    }
+
+    private appendHint(text: string) {
+      const li = document.createElement('li')
+      li.className = 'suggestion-list-hint'
+      li.textContent = text
       this.suggestionList.appendChild(li)
     }
 
@@ -291,61 +304,53 @@ const {
     }
 
     private showSuggestions(keyword: string) {
-      // 絞り込みは検索の中で行う。すべての語に当たる学校が無いときに出す、当たる語の多い学校を、絞り込んだ中から選ぶため
-      const filteredResults = searchSchools(this.searchIndex, keyword, {
+      // 絞り込みは検索の中で行う。絞り込みの中に無いときに、外の学校を出すため
+      const found = findSchools(this.searchIndex, keyword, {
         type: this.selectedSchoolType,
         pref: this.selectedPrefCode,
       })
 
       this.suggestionList.innerHTML = ''
+      for (const hint of searchHints(found, keyword)) {
+        this.appendHint(hint)
+      }
 
-      if (filteredResults.length === 0) {
+      for (const school of found.results.slice(0, MAX_RESULTS)) {
         const li = document.createElement('li')
-        li.className = 'suggestion-list-hint'
-        li.textContent = '該当する学校が見つかりませんでした'
-        this.suggestionList.appendChild(li)
-      } else {
-        if (!filteredResults[0].matchedAllWords) {
-          const li = document.createElement('li')
-          li.className = 'suggestion-list-hint'
-          li.textContent = '一部の語にだけ当てはまる学校を表示しています'
-          this.suggestionList.appendChild(li)
-        }
-
-        // 表示件数を制限
-        const displayResults = filteredResults.slice(0, MAX_RESULTS)
-        displayResults.forEach((school) => {
-          const li = document.createElement('li')
-          li.textContent = school.name
-          // 幅 320px で「（池田校 / 舎）」と括弧の中で折り返さないよう、添える名前は span に分けて折り返さない
-          for (const note of suggestionNotes(school)) {
+        li.textContent = school.name
+        // 幅 320px で「池田校 / 舎」「（埼玉 / 県）」と途中で折り返さないよう、span に分けて折り返さない
+        const notes = suggestionNotes(school, found.outsideFilter).map(
+          (note) => `（${note}）`,
+        )
+        for (const text of [school.division, ...notes]) {
+          if (text) {
             const span = document.createElement('span')
             span.className = 'suggestion-list-note'
-            span.textContent = `（${note}）`
+            span.textContent = text
             li.appendChild(span)
           }
-          if (school.matchedFormerName) {
-            const former = document.createElement('span')
-            former.className = 'suggestion-list-former'
-            former.textContent = `（旧: ${school.matchedFormerName}）`
-            li.appendChild(former)
-          }
-          li.addEventListener('click', () => {
-            this.codeInput.value = school.code
-            this.nameInput.value = school.name
-            this.schoolTypeHidden.value = SCHOOL_TYPE_LABEL[school.type] || ''
-            this.showPlaceholder()
-          })
-          this.suggestionList.appendChild(li)
-        })
-
-        // 結果が制限を超えた場合はヒントを表示
-        if (filteredResults.length > MAX_RESULTS) {
-          const li = document.createElement('li')
-          li.className = 'suggestion-list-hint'
-          li.textContent = `他 ${filteredResults.length - MAX_RESULTS} 件（絞り込んでください）`
-          this.suggestionList.appendChild(li)
         }
+        if (school.matchedFormerName) {
+          const former = document.createElement('span')
+          former.className = 'suggestion-list-former'
+          former.textContent = `（旧: ${school.matchedFormerName}）`
+          li.appendChild(former)
+        }
+        li.addEventListener('click', () => {
+          this.codeInput.value = school.code
+          this.nameInput.value = school.fieldName
+          this.schoolTypeHidden.value = SCHOOL_TYPE_LABEL[school.type] || ''
+          this.showMessage(
+            `「${school.fieldName}${notes.join('')}」を選びました`,
+          )
+        })
+        this.suggestionList.appendChild(li)
+      }
+
+      if (found.results.length > MAX_RESULTS) {
+        this.appendHint(
+          `他 ${found.results.length - MAX_RESULTS} 件（絞り込んでください）`,
+        )
       }
 
       // 常に「自分の学校が見つからない」オプションを追加

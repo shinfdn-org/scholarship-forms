@@ -377,17 +377,20 @@ button[type='submit']:disabled {
   color: #888;
 }
 
-.suggestion-list-not-found {
-  padding: 0.75rem 1rem;
-  background-color: #f0faf7;
-  color: #009c7a;
-  font-weight: bold;
+/* 候補があるのに、こちらを押して自由記述に進む人が多かったので、候補より目立たせない。.suggestion-list li より強くするため li から書く */
+.suggestion-list li.suggestion-list-not-found {
+  padding: 0.6rem 1rem;
+  background-color: #f5f5f5;
+  color: #666;
+  font-size: 0.85rem;
+  text-decoration: underline;
   text-align: center;
   cursor: pointer;
 }
 
-.suggestion-list-not-found:hover {
-  background-color: #e0f5ef;
+.suggestion-list li.suggestion-list-not-found:hover {
+  background-color: #ebebeb;
+  color: #333;
 }
 
 /* ==========School Search Dropdown========== */

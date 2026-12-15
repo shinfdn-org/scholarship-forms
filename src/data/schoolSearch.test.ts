@@ -3,11 +3,14 @@ import { readFileSync } from 'node:fs'
 import { describe, test } from 'node:test'
 import {
   buildSearchIndex,
+  findSchools,
   normalizeForSearch,
   OLD_TO_NEW_KANJI,
   type SchoolData,
+  searchHints,
   searchSchools,
   suggestionLabel,
+  suggestionNotes,
 } from './schoolSearch.ts'
 
 const schoolData: SchoolData = JSON.parse(
@@ -113,13 +116,7 @@ describe('問い合わせの入力', () => {
   })
 
   test('別名で見つかったときは、候補に別名を添える。フォームに入る名前は正式名のまま', () => {
-    const [ikeda] = searchSchools(index, '池田校舎')
-    assert.equal(ikeda.matchedAlias, '池田校舎')
-    assert.equal(suggestionLabel(ikeda), '大阪教育大学附属高等学校（池田校舎）')
-    assert.equal(ikeda.name, '大阪教育大学附属高等学校')
-    assert.equal(ikeda.code, 'D127110000016')
-
-    assert.equal(searchSchools(index, '大阪教育大学附属池田高校')[0].matchedAlias, '池田校舎')
+    assert.ok(searchSchools(index, '角川ドワンゴ学園').every((s) => s.fieldName === s.name))
     assert.deepEqual(searchSchools(index, '角川ドワンゴ学園').map(suggestionLabel), [
       'Ｓ高等学校（角川ドワンゴ学園）',
       'Ｒ高校（角川ドワンゴ学園）',
@@ -138,8 +135,6 @@ describe('問い合わせの入力', () => {
   })
 
   test('候補に添える名前は、当たった語の多い名前にする', () => {
-    assert.equal(searchSchools(index, '校舎 池田')[0].matchedAlias, '池田校舎')
-    assert.equal(searchSchools(index, '池田 校舎')[0].matchedAlias, '池田校舎')
     const tsuruoka = searchSchools(index, '鶴岡 北高校').find((s) => s.name === '山形県立致道館高等学校')
     assert.equal(tsuruoka?.matchedFormerName, '山形県立鶴岡北高等学校')
   })
@@ -157,6 +152,137 @@ describe('問い合わせの入力', () => {
     const soshi = searchSchools(index, '創志学園')
     assert.equal(soshi.length, 2)
     assert.ok(soshi.every((s) => suggestionLabel(s) === '創志学園高等学校'))
+  })
+})
+
+describe('校舎・部に分けて出す学校', () => {
+  const labels = (keyword: string) => searchSchools(index, keyword).map(suggestionLabel)
+
+  test('学校名だけで探しても、校舎・部ごとの候補が並ぶ', () => {
+    assert.deepEqual(labels('南山').slice(0, 2), ['南山高等学校女子部', '南山高等学校男子部'])
+    assert.deepEqual(labels('桐光'), ['桐光学園高等学校女子部', '桐光学園高等学校男子部'])
+    assert.deepEqual(labels('久我山'), ['國學院大學久我山高等学校女子部', '國學院大學久我山高等学校男子部'])
+    assert.deepEqual(labels('大阪教育大学附属'), [
+      '大阪教育大学附属高等学校天王寺校舎',
+      '大阪教育大学附属高等学校池田校舎',
+      '大阪教育大学附属高等学校平野校舎',
+    ])
+  })
+
+  test('学校名の欄には校舎・部の名前まで入り、学校コードは同じ', () => {
+    for (const [keyword, fieldName, code] of [
+      ['南山女子部', '南山高等学校女子部', 'D123310000169'],
+      ['南山高校女子部', '南山高等学校女子部', 'D123310000169'],
+      ['南山 男子部', '南山高等学校男子部', 'D123310000169'],
+      ['桐光学園女子部', '桐光学園高等学校女子部', 'D114313000066'],
+      ['国学院大学久我山高校 女子部', '國學院大學久我山高等学校女子部', 'D113311500048'],
+      ['池田校舎', '大阪教育大学附属高等学校池田校舎', 'D127110000016'],
+      ['校舎 池田', '大阪教育大学附属高等学校池田校舎', 'D127110000016'],
+      ['大阪教育大学附属高校平野校舎', '大阪教育大学附属高等学校平野校舎', 'D127110000016'],
+      ['大阪教育大学附属池田高校', '大阪教育大学附属高等学校池田校舎', 'D127110000016'],
+    ]) {
+      const results = searchSchools(index, keyword)
+      assert.deepEqual(
+        results.map((s) => [s.fieldName, s.code]),
+        [[fieldName, code]],
+        keyword,
+      )
+    }
+  })
+
+  test('分けない学校の欄には、正式名がそのまま入る', () => {
+    const divided = new Set(index.filter((s) => s.division).map((s) => s.school.code))
+    assert.equal(divided.size, 4)
+    assert.ok(searchSchools(index, '高等学校').every((s) => divided.has(s.code) || s.fieldName === s.name))
+  })
+})
+
+describe('そのままでは見つからない入力', () => {
+  const first = (keyword: string) => findSchools(index, keyword).results[0]?.name
+
+  test('表記の揺れが 2 つ重なっても見つかる', () => {
+    assert.equal(first('筑波大学付属高校'), '筑波大学附属高等学校')
+    assert.equal(first('大阪教育大付属高校'), '大阪教育大学附属高等学校')
+    assert.equal(first('長野日大'), '長野日本大学高等学校')
+  })
+
+  test('中学・法人・設置者の付いた入力を整えて探す', () => {
+    for (const [keyword, name] of [
+      ['帝塚山学院中学校高等学校', '帝塚山学院高等学校'],
+      ['神奈川学園中学・高等学校', '神奈川学園高等学校'],
+      ['学校法人花巻東', '花巻東高等学校'],
+      ['私立東京高等学校', '東京高等学校'],
+      ['国立有明工業高等専門学校', '有明工業高等専門学校'],
+      ['兵庫県立苦楽園', '兵庫県立西宮苦楽園高等学校'],
+      ['宮城県立三桜', '宮城県仙台三桜高等学校'],
+    ]) {
+      const found = findSchools(index, keyword)
+      assert.equal(found.results[0]?.name, name, keyword)
+      assert.equal(found.match, 'exact', keyword)
+    }
+    assert.ok(findSchools(index, '広島市立五日市高校').results.some((s) => s.name === '広島県立五日市高等学校'))
+  })
+
+  test('字が違う・足りない入力では、近い名前の学校を出し、そう案内する', () => {
+    for (const [keyword, name] of [
+      ['印旛明成', '千葉県立印旛明誠高等学校'],
+      ['仙台ニ華', '宮城県仙台二華高等学校'],
+      ['佼成女子', '佼成学園女子高等学校'],
+      ['国学院久我山', '國學院大學久我山高等学校'],
+      ['日本大学附属藤沢高等学校', '日本大学藤沢高等学校'],
+      ['熊本県立東陵高等学校', '熊本県立東稜高等学校'],
+    ]) {
+      const found = findSchools(index, keyword)
+      assert.equal(found.match, 'near', keyword)
+      assert.ok(
+        found.results.some((s) => s.name === name),
+        `${keyword}: ${found.results.map((s) => s.name).join(' / ')}`,
+      )
+      assert.match(searchHints(found, keyword).join(), /近い名前/)
+    }
+  })
+
+  test('そのままの入力で見つかるときは、近い名前の学校を混ぜない', () => {
+    for (const keyword of ['国立高校', '田園調布', '南山', '徳島県 城北高校']) {
+      const found = findSchools(index, keyword)
+      assert.equal(found.match, 'exact')
+      assert.deepEqual(found.results, searchSchools(index, keyword))
+      assert.deepEqual(searchHints(found, keyword), [])
+    }
+  })
+
+  test('どの学校にも近くない入力では何も出さない。かなだけの入力には、漢字で入れるよう案内する', () => {
+    for (const keyword of ['xyz 高等学校', 'ももやま', '徳島県 xyz', '学校法人 xyz']) {
+      assert.deepEqual(findSchools(index, keyword).results, [], keyword)
+    }
+    assert.match(searchHints(findSchools(index, 'ももやま'), 'ももやま').join(), /漢字で/)
+    assert.doesNotMatch(searchHints(findSchools(index, 'xyz'), 'xyz').join(), /漢字で/)
+  })
+
+  test('一覧に入れていない種類の学校の入力では、近い名前の別の学校を出さない', () => {
+    for (const keyword of ['清泉インターナショナルスクール', '名古屋工学院専門学校', '大泉特別支援学校']) {
+      assert.deepEqual(findSchools(index, keyword).results, [], keyword)
+    }
+    assert.equal(findSchools(index, '有明工業高等専門学校').match, 'exact')
+  })
+
+  test('絞り込みの中に無ければ、外の学校を都道府県付きで出す', () => {
+    const found = findSchools(index, 'N高等学校', { pref: '東京都' })
+    assert.ok(found.outsideFilter)
+    assert.deepEqual(
+      found.results.map((s) => suggestionNotes(s, found.outsideFilter)),
+      [['沖縄県']],
+    )
+    assert.match(searchHints(found, 'N高等学校').join(), /選んだ学校の種類・都道府県には無い/)
+
+    const inside = findSchools(index, '開智高等学校', { pref: '和歌山県' })
+    assert.equal(inside.outsideFilter, false)
+    assert.ok(inside.results.every((s) => s.pref === '和歌山県'))
+  })
+
+  test('1 語の入力と同じ名前の学校を先に並べる (「東」で、名前に「東」を含む 500 校より大阪府立東高等学校)', () => {
+    assert.ok(names('東').slice(0, 20).includes('大阪府立東高等学校'))
+    assert.ok(names('西').slice(0, 20).includes('東京都立西高等学校'))
   })
 })
 
@@ -302,8 +428,8 @@ describe('一覧 (public/data/school.json) との突き合わせ', () => {
   test('そろえたことで、同じ種類・都道府県の別の学校が同じ名前にならない', () => {
     const seen = new Map<string, string>()
     const collisions: string[] = []
-    for (const { school, type, pref, variants } of index) {
-      const key = `${type}/${pref}/${variants[0].full}`
+    for (const { school, division, type, pref, variants } of index) {
+      const key = `${type}/${pref}/${variants[0].full}/${division ?? ''}`
       const other = seen.get(key)
       // 創志学園高等学校 (岡山県) の本校と分校は、一覧の時点で同じ名前
       if (other !== undefined && other !== school.name) {

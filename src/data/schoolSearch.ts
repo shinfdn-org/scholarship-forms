@@ -1,11 +1,22 @@
 import { prefectures } from './prefectures.ts'
 
-/** 正式名に無いが検索される名前 (scripts/src/aliases.csv)。選んでも、入るのは正式名と学校コード */
+/** 正式名に無いが検索される名前 (scripts/src/aliases.csv)。校舎・部と違い、選んでも学校名の欄には入らない */
 export interface SchoolAlias {
-  /** 検索に使う名前 (「池田校舎」「大阪教育大学附属池田高等学校」) */
+  /** 検索に使う名前 (「角川ドワンゴ学園」) */
   name: string
-  /** 別名で見つかったときに、候補に添える名前 (「池田校舎」) */
+  /** 別名で見つかったときに、候補に添える名前 */
   label: string
+}
+
+/**
+ * 学校コードは 1 つだが、本人たちは別の学校だと思っている校舎・部 (scripts/src/divisions.csv)。
+ * 候補を分け、学校名の欄にも入れる。正式名だけが入ると、選んだ学校と違うと思われ、自由記述に流れるため (2026-12-15 に財団から)
+ */
+export interface SchoolDivision {
+  /** 学校名の後ろに付ける名前 (「女子部」「池田校舎」) */
+  name: string
+  /** 校舎の地名を学校名の中に入れた呼び方 (「大阪教育大学附属池田高等学校」) */
+  alias?: string
 }
 
 export interface School {
@@ -14,6 +25,7 @@ export interface School {
   /** 校名の変更・統合の前の名前。選ぶと、今の学校名と学校コードが入る */
   formerNames?: string[]
   aliases?: SchoolAlias[]
+  divisions?: SchoolDivision[]
 }
 
 export interface SchoolData {
@@ -30,6 +42,10 @@ export interface SearchFilter {
 export interface SearchResult extends School {
   type: string
   pref: string
+  /** 校舎・部に分けた候補なら、その名前 */
+  division?: string
+  /** 学校名の欄に入れる名前 (正式名に、校舎・部の名前を付けたもの) */
+  fieldName: string
   /** 今の名前ではなく、以前の名前で見つかったときの、その名前 */
   matchedFormerName?: string
   /** 別名で見つかったときに、候補に添える名前 */
@@ -58,10 +74,13 @@ interface NameVariant extends SearchText {
 
 export interface IndexedSchool {
   school: School
+  division?: string
   type: string
   pref: string
   /** 今の名前 → 別名 → 以前の名前の順。当たった語の数が同じなら、前のものを候補に添える */
   variants: NameVariant[]
+  /** 都道府県・設置者・種類を除いた名前 (「大阪府立東高等学校」の「東」) */
+  bareName: string
   hasNamesakeElsewhere: boolean
 }
 
@@ -71,6 +90,9 @@ const SYNONYMS: [string, string][] = [
   ['中学', '中学校'],
   ['高専', '高等専門学校'],
   ['付属', '附属'],
+  ['大附属', '大学附属'],
+  ['大付属', '大学付属'],
+  ['日大', '日本大学'],
 ]
 
 /**
@@ -133,17 +155,13 @@ export function normalizeForSearch(text: string): string {
   )
 }
 
+/** 「大阪教育大学付属高校」のように 2 つ以上の揺れが重なる入力があるので、言い換えた形をさらに言い換える */
 function expandKeywords(keyword: string): string[] {
-  const keywords = [keyword]
+  let keywords = [keyword]
   for (const [a, b] of SYNONYMS) {
-    if (keyword.includes(a)) {
-      keywords.push(keyword.replace(a, b))
-    }
-    if (keyword.includes(b)) {
-      keywords.push(keyword.replace(b, a))
-    }
+    keywords = [...new Set(keywords.flatMap((k) => [k, k.replace(a, b), k.replace(b, a)]))]
   }
-  return [...new Set(keywords)]
+  return keywords
 }
 
 /**
@@ -253,7 +271,14 @@ function stripOwnPrefecture(normalized: string, pref: string): string {
   return normalized
 }
 
-function nameVariants(school: School, pref: string): NameVariant[] {
+const SETTER_PREFIX = /^.{0,6}?[都道府県市区町村]立/
+const TYPE_SUFFIX = /(?:高等専門学校|中等教育学校|高等学校|高校|高専)$/
+
+function toBareName(normalized: string, pref: string): string {
+  return stripOwnPrefecture(normalized, pref).replace(SETTER_PREFIX, '').replace(TYPE_SUFFIX, '')
+}
+
+function nameVariants(school: School, pref: string, division?: SchoolDivision): NameVariant[] {
   const variant = (kind: NameVariant['kind'], label: string, text: string): NameVariant => {
     const normalized = normalizeForSearch(text)
     return {
@@ -265,7 +290,15 @@ function nameVariants(school: School, pref: string): NameVariant[] {
   }
   return [
     variant('name', school.name, school.name),
-    // 「大阪教育大学附属高等学校池田校舎」「角川ドワンゴ学園Ｎ高等学校」のように、正式名とつなげて入力されることもある
+    ...(division
+      ? [
+          school.name + division.name,
+          // 「南山女子部」のように「高等学校」を省いた呼び方
+          school.name.replace(TYPE_SUFFIX, '') + division.name,
+          ...(division.alias ? [division.alias] : []),
+        ].map((name) => variant('name', school.name, name))
+      : []),
+    // 「角川ドワンゴ学園Ｎ高等学校」のように、正式名とつなげて入力されることもある
     ...(school.aliases ?? []).flatMap((alias) => [
       variant('alias', alias.label, school.name + alias.name),
       variant('alias', alias.label, alias.name + school.name),
@@ -278,7 +311,16 @@ function nameVariants(school: School, pref: string): NameVariant[] {
 export function buildSearchIndex(data: SchoolData): IndexedSchool[] {
   const entries = Object.entries(data).flatMap(([type, prefs]) =>
     Object.entries(prefs).flatMap(([pref, schools]) =>
-      schools.map((school) => ({ school, type, pref, variants: nameVariants(school, pref) })),
+      schools.flatMap((school) =>
+        (school.divisions ?? [undefined]).map((division) => ({
+          school,
+          division: division?.name,
+          type,
+          pref,
+          variants: nameVariants(school, pref, division),
+          bareName: toBareName(normalizeForSearch(school.name), pref),
+        })),
+      ),
     ),
   )
   const prefsByName = new Map<string, Set<string>>()
@@ -323,9 +365,20 @@ interface Candidate {
   matchedWords: boolean[]
   /** 所在の都道府県でも名前でも当たらなかった都道府県の語の数 */
   prefectureMisses: number
+  /** 都道府県・設置者・種類を除いた名前が、入力と同じか (「東」で大阪府立東高等学校) */
+  isBareName: boolean
   /** 名前 (今の名前・別名・以前の名前) で当たった語の数 */
   nameHits: number
   setterHits: number
+}
+
+function matchesFilter(entry: IndexedSchool, filter: SearchFilter): boolean {
+  return (!filter.type || entry.type === filter.type) && (!filter.pref || entry.pref === filter.pref)
+}
+
+function toResult(entry: IndexedSchool): Omit<SearchResult, 'matchedAllWords'> {
+  const { school, division, type, pref, hasNamesakeElsewhere } = entry
+  return { ...school, type, pref, division, fieldName: school.name + (division ?? ''), hasNamesakeElsewhere }
 }
 
 /**
@@ -345,14 +398,15 @@ export function searchSchools(index: IndexedSchool[], keyword: string, filter: S
   const scoredWords = hasNonSetter ? words.filter((word) => !SETTER_WORD.test(word)) : words
   const setterWords = hasNonSetter ? words.filter((word) => SETTER_WORD.test(word)) : []
   const patterns = scoredWords.map(toPatterns)
+  const bareKeyword = typed.length === 1 ? typed[0].replace(TYPE_SUFFIX, '') : ''
 
   const candidates: Candidate[] = []
   const wordHitCounts = scoredWords.map(() => 0)
   index.forEach((entry, order) => {
-    if ((filter.type && entry.type !== filter.type) || (filter.pref && entry.pref !== filter.pref)) {
+    if (!matchesFilter(entry, filter)) {
       return
     }
-    const { school, type, pref, variants, hasNamesakeElsewhere } = entry
+    const { pref, variants, bareName } = entry
     const variantHits = variants.map((v) => (textMatches(v, wholePatterns) ? scoredWords.length + 1 : 0))
     const wholeMatch = variantHits.some((hits) => hits > 0)
     let score = 0
@@ -392,12 +446,9 @@ export function searchSchools(index: IndexedSchool[], keyword: string, filter: S
     const best = variants[variantHits.indexOf(Math.max(...variantHits))]
     candidates.push({
       result: {
-        ...school,
-        type,
-        pref,
+        ...toResult(entry),
         matchedFormerName: best.kind === 'former' ? best.label : undefined,
         matchedAlias: best.kind === 'alias' ? best.label : undefined,
-        hasNamesakeElsewhere,
         matchedAllWords: wholeMatch || score === scoredWords.length,
       },
       order,
@@ -406,6 +457,7 @@ export function searchSchools(index: IndexedSchool[], keyword: string, filter: S
       anchored,
       matchedWords,
       prefectureMisses,
+      isBareName: bareKeyword !== '' && bareName === bareKeyword,
       nameHits,
       setterHits: setterWords.filter((word) => variants[0].full.includes(word)).length,
     })
@@ -425,7 +477,15 @@ export function searchSchools(index: IndexedSchool[], keyword: string, filter: S
     .filter((c) => c.wholeMatch || (!wholeOnly && c.score === bestScore))
     .map((c) => ({
       c,
-      keys: [c.wholeMatch ? 0 : 1, c.prefectureMisses, -c.nameHits, rarity(c), -c.setterHits, c.order],
+      keys: [
+        c.wholeMatch ? 0 : 1,
+        c.prefectureMisses,
+        c.isBareName ? 0 : 1,
+        -c.nameHits,
+        rarity(c),
+        -c.setterHits,
+        c.order,
+      ],
     }))
     .sort((a, b) => {
       for (let i = 0; i < a.keys.length; i++) {
@@ -438,16 +498,176 @@ export function searchSchools(index: IndexedSchool[], keyword: string, filter: S
     .map(({ c }) => c.result)
 }
 
-/** 候補で正式名の後ろに括弧で添える名前 (別名・同じ名前の学校の都道府県)。フォームに入る学校名は、正式名 (school.name) のまま */
-export function suggestionNotes(result: SearchResult): string[] {
-  return [result.matchedAlias, result.hasNamesakeElsewhere ? result.pref : undefined].filter((note): note is string =>
-    Boolean(note),
-  )
+/**
+ * そのままでは見つからない入力の、探し直す形。昨年度に「自分の学校が見つからない」を選んだ人の入力から。
+ * 正式名に「中学」「私立」などが入る学校もあるので、そのままの入力で見つかるときは使わない
+ */
+function rewrittenKeywords(keyword: string): string[] {
+  const tidied = keyword
+    .normalize('NFKC')
+    .trim()
+    // 「桜丘中学・高等学校」「帝塚山学院中学校高等学校」
+    .replace(/中学校?[・/\s]*(?=高等学校|高校)/, '')
+    .replace(/^(?:学校法人|国立大学法人)\s*/, '')
+    .replace(/^(?:私立|国立|公立)\s*/, '')
+  const rewritten = [tidied]
+  // 「兵庫県立苦楽園」(兵庫県立西宮苦楽園高等学校)、「群馬県県立高崎女子高校」
+  const pref = prefectures.find((p) => tidied.startsWith(p))
+  if (pref) {
+    rewritten.push(`${pref} ${tidied.slice(pref.length).replace(/^[都道府県]?立/, '')}`)
+  } else {
+    // 「広島市立五日市高校」(広島県立五日市高等学校) のような、設置者の思い違い。都道府県名があるときに外すと、
+    // 「熊本県立東陵」(熊本県立東稜高等学校) でほかの県の東陵高等学校だけが出て、近い名前の学校を探さなくなる
+    rewritten.push(tidied.replace(/^.{1,6}?[市区町村]立/, ''))
+  }
+  return [...new Set(rewritten)].filter((k) => k.trim() && k !== keyword)
+}
+
+const NEAR_IGNORED_WORDS = new RegExp(
+  ['附属', '付属', '学園', '学院', '中学校', '中学'].map(normalizeForSearch).join('|'),
+  'g',
+)
+
+/** 近さを比べるための、学校を見分ける字だけの形 (「日本大学附属藤沢高等学校」→「日本大藤沢」) */
+function toCore(normalized: string, pref?: string): string {
+  return (pref ? stripOwnPrefecture(normalized, pref) : normalized)
+    .replace(SETTER_PREFIX, '')
+    .replace(/^(?:学校法人|私立|国立)/, '')
+    .replace(/(?:高等専門学校|中等教育学校|高等学校|高校|高専).*$/, '')
+    .replace(NEAR_IGNORED_WORDS, '')
+    .replace(/大学/g, '大')
+}
+
+const nearCoresCache = new WeakMap<IndexedSchool, string[]>()
+
+function nearCores(entry: IndexedSchool): string[] {
+  let cores = nearCoresCache.get(entry)
+  if (!cores) {
+    cores = [...new Set(entry.variants.map((v) => toCore(v.full, entry.pref)))]
+    nearCoresCache.set(entry, cores)
+  }
+  return cores
+}
+
+/** 順番どおりに共通する字の数 (最長共通部分列)。字の抜け・余分・打ち間違いのどれでも、残りの字が数えられる */
+function commonLength(a: string, b: string): number {
+  const lengths = new Array<number>(b.length + 1).fill(0)
+  for (const c of a) {
+    let diagonal = 0
+    for (let j = 1; j <= b.length; j++) {
+      const above = lengths[j]
+      lengths[j] = c === b[j - 1] ? diagonal + 1 : Math.max(above, lengths[j - 1])
+      diagonal = above
+    }
+  }
+  return lengths[b.length]
+}
+
+const MAX_NEAR_RESULTS = 10
+/** 下げると関係の無い学校が並び、上げると「佼成女子」(佼成学園女子) などが出なくなる。scripts/tests の一覧で決めた */
+const MIN_SIMILARITY = 0.6
+/** 都道府県名も入力していれば学校が絞れるので、2 字のうち 1 字が違う名前 (「熊本県立東陵」で東稜) まで出す */
+const MIN_SIMILARITY_IN_PREFECTURE = 0.5
+
+/** 一覧に入れていない種類の学校。近い名前の別の学校を出すと、誤って選ばれる (「清泉インターナショナルスクール」で大阪金剛インターナショナル) */
+const UNLISTED_TYPES = /スクール|支援学校|(?:^|[^等])専門学校/
+
+/** 「印旛明成」(印旛明誠)、「仙台ニ華」(仙台二華) のような、字が違う・足りない入力に近い名前の学校 */
+function searchNearSchools(index: IndexedSchool[], keyword: string, filter: SearchFilter): SearchResult[] {
+  const normalized = normalizeForSearch(keyword)
+  const typedPref = prefectures.find((pref) => normalized.startsWith(normalizeForSearch(pref)))
+  const core = toCore(normalized, typedPref)
+  if (core.length < 2 || UNLISTED_TYPES.test(normalized)) {
+    return []
+  }
+  return index
+    .filter((entry) => matchesFilter(entry, filter))
+    .map((entry, order) => {
+      const samePref = entry.pref === typedPref
+      const similarity = Math.max(
+        ...nearCores(entry).map((name) => {
+          const common = commonLength(core, name)
+          return common < (samePref ? 1 : 2) ? 0 : (2 * common) / (core.length + name.length)
+        }),
+      )
+      return { entry, order, similarity, samePref }
+    })
+    .filter(({ similarity, samePref }) => similarity >= (samePref ? MIN_SIMILARITY_IN_PREFECTURE : MIN_SIMILARITY))
+    .sort((a, b) => b.similarity - a.similarity || Number(b.samePref) - Number(a.samePref) || a.order - b.order)
+    .slice(0, MAX_NEAR_RESULTS)
+    .map(({ entry }) => ({ ...toResult(entry), matchedAllWords: false }))
+}
+
+export interface FoundSchools {
+  results: SearchResult[]
+  /** exact: 入力に当たる学校 / partial: 一部の語にだけ当たる学校 / near: 近い名前の学校 */
+  match: 'exact' | 'partial' | 'near'
+  /** 選んだ種類・都道府県には無く、その外で見つかった */
+  outsideFilter: boolean
+}
+
+function findWithin(
+  index: IndexedSchool[],
+  keyword: string,
+  filter: SearchFilter,
+): Omit<FoundSchools, 'outsideFilter'> {
+  const typed = searchSchools(index, keyword, filter)
+  if (typed.some((s) => s.matchedAllWords)) {
+    return { results: typed, match: 'exact' }
+  }
+  for (const rewritten of rewrittenKeywords(keyword)) {
+    const results = searchSchools(index, rewritten, filter)
+    if (results.some((s) => s.matchedAllWords)) {
+      return { results, match: 'exact' }
+    }
+  }
+  return typed.length > 0
+    ? { results: typed, match: 'partial' }
+    : { results: searchNearSchools(index, keyword, filter), match: 'near' }
+}
+
+/**
+ * 画面から呼ぶ検索。入力に当たる学校が無ければ、入力を整えた形、近い名前の順に探す。
+ * 絞り込みの中に無ければ外も探す。住んでいる都道府県を選ぶと、県外の学校や通信制 (N高等学校は沖縄県) が消えるため
+ */
+export function findSchools(index: IndexedSchool[], keyword: string, filter: SearchFilter = {}): FoundSchools {
+  const inside = { ...findWithin(index, keyword, filter), outsideFilter: false }
+  if ((!filter.type && !filter.pref) || (inside.match === 'exact' && inside.results.length > 0)) {
+    return inside
+  }
+  const anywhere = findWithin(index, keyword, {})
+  const outside = anywhere.results.length > 0 && (anywhere.match === 'exact' || inside.results.length === 0)
+  return outside ? { ...anywhere, outsideFilter: true } : inside
+}
+
+/** 候補で正式名の後ろに括弧で添える名前 (別名・同じ名前の学校の都道府県)。フォームに入る学校名 (fieldName) には付けない */
+export function suggestionNotes(result: SearchResult, outsideFilter = false): string[] {
+  const showsPref = result.hasNamesakeElsewhere || outsideFilter
+  return [result.matchedAlias, showsPref ? result.pref : undefined].filter((note): note is string => Boolean(note))
+}
+
+/** 候補の上に出す案内。入力や絞り込みのとおりではない学校を、探している学校と取り違えないように */
+export function searchHints({ results, match, outsideFilter }: FoundSchools, keyword: string): string[] {
+  if (results.length === 0) {
+    const isKana = /^[ぁ-ゖァ-ヺー\s]+$/.test(keyword.normalize('NFKC'))
+    return [`該当する学校が見つかりませんでした${isKana ? '。漢字で入力してください' : ''}`]
+  }
+  const hints: string[] = []
+  if (outsideFilter) {
+    hints.push('選んだ学校の種類・都道府県には無いため、ほかの学校を表示しています')
+  }
+  if (match === 'partial') {
+    hints.push('一部の語にだけ当てはまる学校を表示しています')
+  }
+  if (match === 'near') {
+    hints.push('入力どおりの学校が無いため、近い名前の学校を表示しています')
+  }
+  return hints
 }
 
 export function suggestionLabel(result: SearchResult): string {
   return (
-    result.name +
+    result.fieldName +
     suggestionNotes(result)
       .map((note) => `（${note}）`)
       .join('')
