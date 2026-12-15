@@ -351,6 +351,10 @@ button[type='submit']:disabled {
   color: #888;
 }
 
+.suggestion-list-note {
+  white-space: nowrap;
+}
+
 .suggestion-list-placeholder {
   padding: 0.7rem;
   background-color: #f0faf7;

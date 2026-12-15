@@ -130,7 +130,7 @@ const {
     type IndexedSchool,
     type SchoolData,
     searchSchools,
-    suggestionLabel,
+    suggestionNotes,
   } from '@data/schoolSearch'
 
   /** 検索結果の最大表示件数 */
@@ -316,7 +316,14 @@ const {
         const displayResults = filteredResults.slice(0, MAX_RESULTS)
         displayResults.forEach((school) => {
           const li = document.createElement('li')
-          li.textContent = suggestionLabel(school)
+          li.textContent = school.name
+          // 幅 320px で「（池田校 / 舎）」と括弧の中で折り返さないよう、添える名前は span に分けて折り返さない
+          for (const note of suggestionNotes(school)) {
+            const span = document.createElement('span')
+            span.className = 'suggestion-list-note'
+            span.textContent = `（${note}）`
+            li.appendChild(span)
+          }
           if (school.matchedFormerName) {
             const former = document.createElement('span')
             former.className = 'suggestion-list-former'

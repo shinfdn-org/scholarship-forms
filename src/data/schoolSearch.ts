@@ -321,7 +321,7 @@ interface Candidate {
   score: number
   anchored: boolean
   matchedWords: boolean[]
-  /** 所在の都道府県で当たらなかった都道府県の語の数 */
+  /** 所在の都道府県でも名前でも当たらなかった都道府県の語の数 */
   prefectureMisses: number
   /** 名前 (今の名前・別名・以前の名前) で当たった語の数 */
   nameHits: number
@@ -369,13 +369,14 @@ export function searchSchools(index: IndexedSchool[], keyword: string, filter: S
         }
       })
       const byLocation = isPrefectureWord && prefectureForms(pref).has(word)
-      if (isPrefectureWord && !byLocation) {
+      // 名前で当たったときは外れに数えない。「石川」で福島県立石川高等学校を、石川県にあるだけの学校の後ろに回さないため
+      if (isPrefectureWord && !byLocation && !byName) {
         prefectureMisses++
       }
       if (byName) {
         nameHits++
         // 「静岡 高校」「都立高校」のように絞れる語が無い入力は、変更前と同じく入力どおりの名前の学校 (wholeMatch) だけを出す
-        anchored ||= narrowsDown(word)
+        anchored = anchored || narrowsDown(word)
       }
       if (byName || byLocation) {
         score++
@@ -437,8 +438,18 @@ export function searchSchools(index: IndexedSchool[], keyword: string, filter: S
     .map(({ c }) => c.result)
 }
 
-/** 候補に出す名前。フォームに入る学校名は、正式名 (school.name) のまま */
+/** 候補で正式名の後ろに括弧で添える名前 (別名・同じ名前の学校の都道府県)。フォームに入る学校名は、正式名 (school.name) のまま */
+export function suggestionNotes(result: SearchResult): string[] {
+  return [result.matchedAlias, result.hasNamesakeElsewhere ? result.pref : undefined].filter((note): note is string =>
+    Boolean(note),
+  )
+}
+
 export function suggestionLabel(result: SearchResult): string {
-  const notes = [result.matchedAlias, result.hasNamesakeElsewhere ? result.pref : undefined].filter(Boolean)
-  return result.name + notes.map((note) => `（${note}）`).join('')
+  return (
+    result.name +
+    suggestionNotes(result)
+      .map((note) => `（${note}）`)
+      .join('')
+  )
 }

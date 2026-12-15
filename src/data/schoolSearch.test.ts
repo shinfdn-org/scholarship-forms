@@ -243,6 +243,22 @@ describe('区切った入力', () => {
     assert.ok(results.every((s) => normalizeForSearch(s.name).includes('北海道') || s.matchedFormerName))
   })
 
+  test('都道府県名と同じ名前の学校は、その都道府県にあるだけの学校より先に並ぶ (「石川」で福島県立石川高等学校)', () => {
+    const rank = (keyword: string, name: string) => names(keyword).indexOf(name)
+    assert.equal(rank('石川', '福島県立石川高等学校'), 0)
+    for (const [keyword, name] of [
+      ['福岡', '岩手県立福岡高等学校'],
+      ['福岡', '富山県立福岡高等学校'],
+      ['福岡', '福岡県立福岡高等学校'],
+      ['千葉', '千葉学園高等学校'],
+      ['長野', '群馬県立長野原高等学校'],
+      ['広島', '北海道北広島高等学校'],
+    ]) {
+      const found = rank(keyword, name)
+      assert.ok(found >= 0 && found < 20, `${keyword} → ${name}: ${found}`)
+    }
+  })
+
   test('絞れる語が無い入力は、今までどおり入力どおりの名前の学校だけを出す (静岡県の高校や全国の都立高校を全部は出さない)', () => {
     assert.deepEqual(names('静岡 高校'), names('静岡高校'))
     assert.deepEqual(searchSchools(index, '都立高校'), [])
