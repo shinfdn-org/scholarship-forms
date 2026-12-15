@@ -6,7 +6,8 @@
  *
  * 機能:
  * - キーワードによる学校名検索（校名が変わった学校・統合された学校は、以前の名前でも探せる。
- *   英字の全角・半角、旧字体などの表記の違いは吸収する。処理は src/data/schoolSearch.ts）
+ *   英字の全角・半角、旧字体などの表記の違いは吸収する。空白で区切った語は、都道府県名や校舎名・法人名でも当てる。
+ *   処理は src/data/schoolSearch.ts）
  * - 学校種別（高校 / 中等 / 高専）によるフィルター
  * - 都道府県によるフィルター
  * - 検索結果のクリックで自動入力
@@ -129,6 +130,7 @@ const {
     type IndexedSchool,
     type SchoolData,
     searchSchools,
+    suggestionLabel,
   } from '@data/schoolSearch'
 
   /** 検索結果の最大表示件数 */
@@ -289,16 +291,10 @@ const {
     }
 
     private showSuggestions(keyword: string) {
-      const results = searchSchools(this.searchIndex, keyword)
-
-      const filteredResults = results.filter((school) => {
-        const matchesType = this.selectedSchoolType
-          ? school.type === this.selectedSchoolType
-          : true
-        const matchesPref = this.selectedPrefCode
-          ? school.pref === this.selectedPrefCode
-          : true
-        return matchesType && matchesPref
+      // 絞り込みは検索の中で行う。すべての語に当たる学校が無いときに出す、当たる語の多い学校を、絞り込んだ中から選ぶため
+      const filteredResults = searchSchools(this.searchIndex, keyword, {
+        type: this.selectedSchoolType,
+        pref: this.selectedPrefCode,
       })
 
       this.suggestionList.innerHTML = ''
@@ -309,11 +305,18 @@ const {
         li.textContent = '該当する学校が見つかりませんでした'
         this.suggestionList.appendChild(li)
       } else {
+        if (!filteredResults[0].matchedAllWords) {
+          const li = document.createElement('li')
+          li.className = 'suggestion-list-hint'
+          li.textContent = '一部の語にだけ当てはまる学校を表示しています'
+          this.suggestionList.appendChild(li)
+        }
+
         // 表示件数を制限
         const displayResults = filteredResults.slice(0, MAX_RESULTS)
         displayResults.forEach((school) => {
           const li = document.createElement('li')
-          li.textContent = school.name
+          li.textContent = suggestionLabel(school)
           if (school.matchedFormerName) {
             const former = document.createElement('span')
             former.className = 'suggestion-list-former'
