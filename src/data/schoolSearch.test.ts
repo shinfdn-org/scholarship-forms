@@ -119,7 +119,7 @@ describe('問い合わせの入力', () => {
     assert.ok(searchSchools(index, '角川ドワンゴ学園').every((s) => s.fieldName === s.name))
     assert.deepEqual(searchSchools(index, '角川ドワンゴ学園').map(suggestionLabel), [
       'Ｓ高等学校（角川ドワンゴ学園）',
-      'Ｒ高校（角川ドワンゴ学園）',
+      'Ｒ高等学校（角川ドワンゴ学園）',
       'Ｎ高等学校（角川ドワンゴ学園）',
     ])
     assert.deepEqual(
@@ -148,10 +148,48 @@ describe('問い合わせの入力', () => {
     assert.ok(searchSchools(index, '開智未来').every((s) => !s.hasNamesakeElsewhere))
   })
 
-  test('同じ都道府県の同じ名前 (創志学園高等学校の本校と分校) には、都道府県を添えない', () => {
-    const soshi = searchSchools(index, '創志学園')
-    assert.equal(soshi.length, 2)
-    assert.ok(soshi.every((s) => suggestionLabel(s) === '創志学園高等学校'))
+  test('同じ都道府県に同名の学校が複数あっても、都道府県を添えない', () => {
+    const name = 'あおぞら学園高等学校'
+    const local = buildSearchIndex({
+      'D1(高校)': {
+        岡山県: [
+          { name, code: 'A' },
+          { name, code: 'B' },
+        ],
+      },
+    })
+    assert.deepEqual(searchSchools(local, 'あおぞら学園').map(suggestionLabel), [name, name])
+  })
+
+  test('創志学園高等学校は本校だけを候補に出す', () => {
+    assert.deepEqual(
+      searchSchools(index, '創志学園').map((s) => [suggestionLabel(s), s.code]),
+      [['創志学園高等学校', 'D133310000050']],
+    )
+  })
+
+  test('麴町と麹町のどちらで検索しても、学校名の先頭が欠けない', () => {
+    for (const word of ['麴町学園', '麹町学園']) {
+      const [hit] = searchSchools(index, word)
+      assert.equal(hit.fieldName, '麴町学園女子高等学校')
+      assert.equal(hit.code, 'D113310100062')
+    }
+  })
+
+  test('令和 8 年の暫定版と確定版のどちらの校名でも、確定版の校名と同じコードが入る', () => {
+    for (const [oldName, name, code] of [
+      ['聖霊女子短期大学付属高等学校', '聖霊学園高等学校', 'D105320159016'],
+      ['Ｒ高校', 'Ｒ高等学校', 'D110310000146'],
+      ['学校法人高岡第一学園高岡第一高等学校', '高岡第一高等学校', 'D116320256015'],
+      ['叡明館（高等部）', '叡明館高等学校', 'D117321000011'],
+      ['尾道市立広島県尾道南高等学校', '広島県尾道南高等学校', 'D134210000890'],
+      ['比治山女子高等学校', '比治山学園高等学校', 'D134310000095'],
+    ]) {
+      for (const word of [oldName, name]) {
+        const [hit] = searchSchools(index, word)
+        assert.deepEqual([hit.fieldName, hit.code], [name, code], word)
+      }
+    }
   })
 })
 
@@ -431,7 +469,7 @@ describe('一覧 (public/data/school.json) との突き合わせ', () => {
     for (const { school, division, type, pref, variants } of index) {
       const key = `${type}/${pref}/${variants[0].full}/${division ?? ''}`
       const other = seen.get(key)
-      // 創志学園高等学校 (岡山県) の本校と分校は、一覧の時点で同じ名前
+      // 元から同名の学校は、表記をそろえたために区別できなくなった例には含めない。
       if (other !== undefined && other !== school.name) {
         collisions.push(`${other} = ${school.name}`)
       }

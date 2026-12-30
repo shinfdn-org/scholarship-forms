@@ -331,7 +331,7 @@ export function buildSearchIndex(data: SchoolData): IndexedSchool[] {
   }
   return entries.map((entry) => ({
     ...entry,
-    // 同じ都道府県の同じ名前 (創志学園高等学校の本校と分校) は、都道府県を添えても見分けられないので数えない
+    // 同じ都道府県の同名校は、都道府県を添えても見分けられないので数えない。
     hasNamesakeElsewhere: (prefsByName.get(entry.variants[0].full)?.size ?? 0) > 1,
   }))
 }
